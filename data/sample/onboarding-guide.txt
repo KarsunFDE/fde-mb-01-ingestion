@@ -1,0 +1,24 @@
+New Hire Onboarding Guide
+
+Welcome to the team. This guide covers your first week.
+
+Day One
+Your manager will meet you at 9:00 AM for orientation. You will receive your laptop,
+badge, and access to the core systems. Complete the I-9 verification with HR before noon.
+Set up multi-factor authentication on your accounts during the morning session.
+
+Accounts and Access
+Within your first two days you will be provisioned accounts for email, chat, the code
+repository, and the internal wiki. If you are missing access to a system you need, file a
+ticket with IT through the help desk portal. Standard access requests are fulfilled within
+one business day.
+
+Benefits Enrollment
+You have 30 days from your start date to enroll in health, dental, and vision benefits.
+Enrollment is done through the HR portal. Your 401(k) becomes available after 90 days of
+employment, with company matching up to 4 percent.
+
+Your First Project
+Your manager will assign a starter project and an onboarding buddy by the end of week one.
+The buddy is your go-to for day-to-day questions. Weekly one-on-ones with your manager
+begin in week two.
