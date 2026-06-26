@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mb-01 Ingestion Pipeline — Decision & Strategy Report</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --panel: #1a212b;
+    --panel-2: #222c38;
+    --ink: #e6edf3;
+    --ink-soft: #aab6c4;
+    --line: #2d3a48;
+    --accent: #4aa3ff;
+    --accent-2: #7ee787;
+    --warn: #ffb454;
+    --danger: #ff7b72;
+    --code-bg: #11161c;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    line-height: 1.65;
+    font-size: 16px;
+  }
+  .wrap { max-width: 940px; margin: 0 auto; padding: 48px 24px 96px; }
+  header.title { border-bottom: 1px solid var(--line); padding-bottom: 28px; margin-bottom: 12px; }
+  header.title h1 { font-size: 30px; margin: 0 0 8px; line-height: 1.25; }
+  header.title .sub { color: var(--ink-soft); font-size: 16px; }
+  header.title .meta { color: var(--ink-soft); font-size: 13px; margin-top: 14px; }
+  h2 { font-size: 23px; margin: 52px 0 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  h3 { font-size: 18px; margin: 30px 0 8px; color: var(--accent); }
+  h4 { font-size: 15px; margin: 20px 0 6px; color: var(--ink); text-transform: uppercase; letter-spacing: .04em; font-weight: 700; }
+  p { margin: 10px 0; }
+  a { color: var(--accent); }
+  code { font-family: var(--mono); background: var(--code-bg); padding: 1px 6px; border-radius: 4px; font-size: 13.5px; color: #d6e2ee; }
+  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; overflow-x: auto; margin: 14px 0; }
+  pre code { background: none; padding: 0; font-size: 13px; line-height: 1.6; color: #d6e2ee; }
+  ul, ol { padding-left: 22px; }
+  li { margin: 6px 0; }
+  .lead { font-size: 17px; color: var(--ink-soft); }
+  .callout { border-left: 3px solid var(--accent); background: var(--panel); border-radius: 0 8px 8px 0; padding: 14px 18px; margin: 18px 0; }
+  .callout.warn { border-left-color: var(--warn); }
+  .callout.good { border-left-color: var(--accent-2); }
+  .callout.danger { border-left-color: var(--danger); }
+  .callout .label { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; display: block; margin-bottom: 4px; }
+  .callout.warn .label { color: var(--warn); }
+  .callout.good .label { color: var(--accent-2); }
+  .callout .label { color: var(--accent); }
+  .callout.danger .label { color: var(--danger); }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; vertical-align: top; }
+  th { background: var(--panel-2); font-weight: 700; }
+  tr:nth-child(even) td { background: rgba(255,255,255,0.015); }
+  .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 20px; letter-spacing: .03em; }
+  .pill.given { background: rgba(126,231,135,.14); color: var(--accent-2); }
+  .pill.yours { background: rgba(255,123,114,.14); color: var(--danger); }
+  .toc { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 22px; margin: 24px 0 8px; }
+  .toc h4 { margin-top: 0; }
+  .toc ol { margin: 0; }
+  .toc a { text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+  figure { margin: 24px 0; }
+  figcaption { color: var(--ink-soft); font-size: 13px; text-align: center; margin-top: 10px; }
+
+  /* ---- flow diagram (pure CSS/SVG, no external deps) ---- */
+  .diagram { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px 20px; overflow-x: auto; }
+  .flow { display: flex; align-items: stretch; justify-content: flex-start; gap: 0; min-width: 760px; }
+  .node { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 118px; text-align: center; display: flex; flex-direction: column; justify-content: center; }
+  .node .n-title { font-weight: 700; font-size: 13.5px; }
+  .node .n-sub { color: var(--ink-soft); font-size: 11.5px; margin-top: 3px; }
+  .node.store { border-color: var(--accent); background: rgba(74,163,255,.10); }
+  .node.crux { border-color: var(--danger); background: rgba(255,123,114,.10); }
+  .arrow { display: flex; align-items: center; color: var(--ink-soft); font-size: 22px; padding: 0 10px; flex: 0 0 auto; }
+  .lane { margin: 14px 0; }
+  .lane-label { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-soft); margin-bottom: 8px; font-weight: 700; }
+  .footnote { color: var(--ink-soft); font-size: 13px; }
+  .verify { color: var(--warn); font-weight: 600; }
+  hr.soft { border: none; border-top: 1px solid var(--line); margin: 28px 0; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 680px) { .two-col { grid-template-columns: 1fr; } }
+  .kv { font-size: 14px; }
+  .kv strong { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="title">
+  <h1>mb-01 Document Ingestion Pipeline</h1>
+  <div class="sub">Decision &amp; strategy report — what the project is, how it flows, and how to implement the crux you can defend.</div>
+  <div class="meta">
+    Prepared 2026-06-26 · Target file: <code>app/ingest.py</code> · Stack: Python 3.11+, AWS Bedrock Titan Text Embeddings V2, SQLite vector store.<br>
+    This report explains and recommends. It does <strong>not</strong> hand you a finished solution — the grading bar is whether <em>you</em> can defend each choice.
+  </div>
+</header>
+
+<div class="callout warn">
+  <span class="label">Source-verification note</span>
+  This report draws on the repository contents (which I read in full) plus established RAG and AWS practice. The live web-research pass was cancelled mid-run, so anything below tagged <span class="verify">[verify]</span> — chiefly current Bedrock pricing and the exact Titan token ceiling — should be confirmed against the AWS Bedrock pricing page and the Titan Text Embeddings V2 model card before you cite a hard number in your ADR.
+</div>
+
+<div class="toc">
+  <h4>Contents</h4>
+  <ol>
+    <li><a href="#what">What the project is</a></li>
+    <li><a href="#given">What's given vs. what's yours</a></li>
+    <li><a href="#how">How it functions — the data contract</a></li>
+    <li><a href="#flow">Program flow (diagram)</a></li>
+    <li><a href="#chunk">Recommended strategy: chunking (the crux)</a></li>
+    <li><a href="#embed">Recommended strategy: embedding</a></li>
+    <li><a href="#index">Recommended strategy: indexing</a></li>
+    <li><a href="#ingest">Recommended strategy: ingest orchestration</a></li>
+    <li><a href="#search">Recommended strategy: search</a></li>
+    <li><a href="#scoping">Filling SCOPING.md &amp; the chunking ADR</a></li>
+    <li><a href="#phase2">Phase 2 awareness (scale, tenancy, eval)</a></li>
+    <li><a href="#order">Suggested build order</a></li>
+  </ol>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="what">1. What the project is</h2>
+
+<p class="lead">
+  mb-01 is the <strong>ingestion pipeline for a multi-tenant AI search product</strong>. The job: take raw documents, turn them into something a vector search can answer questions against, and serve those answers — while keeping each tenant's data logically separated.
+</p>
+
+<p>
+  Concretely, a document travels through five stages: it is <strong>parsed</strong> into clean text, <strong>chunked</strong> into bite-sized passages, each chunk is <strong>embedded</strong> into a numeric vector by AWS Bedrock's Titan model, those vectors are <strong>indexed</strong> into a store, and finally a <strong>search</strong> call embeds a user's question the same way and returns the closest chunks. This is the standard retrieval half of a Retrieval-Augmented Generation (RAG) system.
+</p>
+
+<p>
+  The exercise runs entirely on your laptop, but you are asked to <em>treat it as production</em>. That framing matters more than the code: you are graded on whether you <strong>scoped before building</strong> and whether you can <strong>defend every decision with alternatives and costs</strong>. A pipeline that passes the tests but that you cannot reason about out loud is explicitly a fail.
+</p>
+
+<div class="callout good">
+  <span class="label">The one-sentence summary</span>
+  Documents in → chunk → embed (Titan v2) → index (vector store with a <code>tenant_id</code> boundary) → <code>search(query, k)</code> returns the top-k closest chunks for that tenant.
+</div>
+
+<!-- ============================================================ -->
+<h2 id="given">2. What's given vs. what's yours</h2>
+
+<p>
+  Almost everything is already built and working. Your effort is deliberately funneled onto the single hardest 20%: <strong>chunking and the metadata each chunk carries</strong>. Here is the lay of the land.
+</p>
+
+<table>
+  <thead><tr><th>Component</th><th>File</th><th>Status</th><th>What it does for you</th></tr></thead>
+  <tbody>
+    <tr><td>Settings loader</td><td><code>app/config.py</code></td><td><span class="pill given">GIVEN</span></td><td>Reads region, model ids, <code>embed_dims</code>, <code>store_path</code>, <code>default_tenant</code> from the environment. Call <code>get_settings()</code>.</td></tr>
+    <tr><td>Bedrock wrapper</td><td><code>app/bedrock.py</code></td><td><span class="pill given">GIVEN</span></td><td><code>BedrockClient.embed_text(texts, dims)</code>. Offline mode returns deterministic fake vectors so you can build without AWS creds.</td></tr>
+    <tr><td>Vector store</td><td><code>app/store.py</code></td><td><span class="pill given">GIVEN</span></td><td>SQLite table + brute-force cosine. <code>upsert(...)</code>, <code>search(query_vec, k, tenant_id=...)</code>, <code>count(tenant_id)</code>.</td></tr>
+    <tr><td>Document loader</td><td><code>app/loader.py</code></td><td><span class="pill given">GIVEN</span></td><td><code>iter_corpus(path)</code> yields <code>LoadedDoc(doc_id, text, source_meta)</code> for txt/md/pdf. Parsing is done for you.</td></tr>
+    <tr><td>Sample corpus</td><td><code>data/sample/</code></td><td><span class="pill given">GIVEN</span></td><td>Four short heading-structured policy/FAQ documents (~150–190 words each).</td></tr>
+    <tr><td>Contract tests</td><td><code>tests/test_contract.py</code></td><td><span class="pill given">GIVEN</span></td><td>These <em>define done</em>. Red until you implement the crux.</td></tr>
+    <tr><td><strong>The crux</strong></td><td><code>app/ingest.py</code></td><td><span class="pill yours">YOURS</span></td><td>Five functions: <code>chunk</code>, <code>embed_chunks</code>, <code>index</code>, <code>ingest</code>, <code>search</code>.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout">
+  <span class="label">Read the given code, don't fight it</span>
+  The data types in <code>app/ingest.py</code> (<code>Chunk</code>, <code>EmbeddedChunk</code>, <code>Hit</code>, <code>IngestReport</code>) are <strong>fixed</strong> — the tests construct and inspect them. Do not rename their fields. The store assumes <strong>unit-normalized</strong> vectors (Titan's <code>normalize:true</code> and the offline fake both produce them), which is why its "cosine" is just a dot product.
+</div>
+
+<!-- ============================================================ -->
+<h2 id="how">3. How it functions — the data contract</h2>
+
+<p>
+  Four dataclasses carry data between the five functions. Understanding them is most of the battle, because the contract tests assert on their shape.
+</p>
+
+<h3>The objects that flow through the pipeline</h3>
+<table>
+  <thead><tr><th>Type</th><th>Key fields</th><th>Role</th></tr></thead>
+  <tbody>
+    <tr><td><code>Chunk</code></td><td><code>id</code>, <code>text</code>, <code>doc_id</code>, <code>chunk_index</code>, <code>metadata</code></td><td>One passage of text plus the metadata that rides with it. <code>metadata</code> must contain four required keys (below).</td></tr>
+    <tr><td><code>EmbeddedChunk</code></td><td><code>chunk</code>, <code>embedding</code></td><td>A <code>Chunk</code> paired with its vector. <code>len(embedding)</code> must equal <code>settings.embed_dims</code>.</td></tr>
+    <tr><td><code>Hit</code></td><td><code>doc_id</code>, <code>chunk_index</code>, <code>text</code>, <code>score</code>, <code>metadata</code></td><td>One search result. <code>score</code> is cosine similarity, higher is closer.</td></tr>
+    <tr><td><code>IngestReport</code></td><td><code>docs</code>, <code>chunks</code>, <code>embedded</code>, <code>failed_docs</code></td><td>Audit summary returned by <code>ingest()</code>. Tests check counts are positive and <code>chunks == embedded</code>.</td></tr>
+  </tbody>
+</table>
+
+<h3>The four required metadata keys on every chunk</h3>
+<p>The contract test asserts <em>every</em> chunk carries these. Missing one fails the build:</p>
+<ul>
+  <li><code>tenant_id</code> — the isolation key for the multi-tenant product. Pull from <code>source_meta["tenant_id"]</code> if present, otherwise from <code>get_settings().default_tenant</code>.</li>
+  <li><code>doc_id</code> — which source document this chunk came from.</li>
+  <li><code>source</code> — provenance (the file path/name), so a retrieved answer can be cited back to its origin.</li>
+  <li><code>chunk_index</code> — the 0-based position of this chunk within its document. Must equal the <code>Chunk.chunk_index</code> field and increase strictly in document order.</li>
+</ul>
+
+<div class="callout warn">
+  <span class="label">Don't over-add metadata</span>
+  The docstring is explicit: you may add <em>more</em> keys only if you can name the retrieval-time query that consumes each one. "Unjustified metadata is a defend-your-design FAIL." Add a <code>heading</code> or <code>section</code> field only if you intend to explain how it would be used (e.g. filtering or display). See the chunking section for a defensible short list.
+</div>
+
+<h3>The five functions and their contracts</h3>
+<table>
+  <thead><tr><th>Function</th><th>Signature</th><th>Must guarantee</th></tr></thead>
+  <tbody>
+    <tr><td><code>chunk</code></td><td><code>chunk(text, *, doc_id, source_meta) -&gt; list[Chunk]</code></td><td>Non-empty list for non-empty text; four required metadata keys present; <code>chunk_index</code> 0-based and strictly increasing; each chunk small enough to embed.</td></tr>
+    <tr><td><code>embed_chunks</code></td><td><code>embed_chunks(chunks) -&gt; list[EmbeddedChunk]</code></td><td>One output per input, same order; every vector length == <code>embed_dims</code>; chunk preserved unchanged.</td></tr>
+    <tr><td><code>index</code></td><td><code>index(embedded) -&gt; None</code></td><td>After return, <code>store.count(tenant_id)</code> reflects the new chunks; written <code>tenant_id</code> matches the chunk's metadata.</td></tr>
+    <tr><td><code>ingest</code></td><td><code>ingest(path) -&gt; IngestReport</code></td><td>Iterates corpus; counts docs/chunks/embedded; one bad document is captured in <code>failed_docs</code>, not crashed on; <code>chunks == embedded</code>.</td></tr>
+    <tr><td><code>search</code></td><td><code>search(query, k=5) -&gt; list[Hit]</code></td><td>Embeds query the same way; at most <code>k</code> hits sorted by score descending; scoped to the tenant; known-answer doc is retrievable.</td></tr>
+  </tbody>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="flow">4. Program flow</h2>
+
+<p>There are two paths through the system that share one store: the <strong>ingestion path</strong> (write side) and the <strong>query path</strong> (read side).</p>
+
+<figure>
+<div class="diagram">
+
+  <div class="lane">
+    <div class="lane-label">Ingestion path — <code>ingest(path)</code></div>
+    <div class="flow">
+      <div class="node"><div class="n-title">Documents</div><div class="n-sub">txt / md / pdf</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="n-title">loader</div><div class="n-sub">iter_corpus()<br>→ LoadedDoc</div></div>
+      <div class="arrow">→</div>
+      <div class="node crux"><div class="n-title">chunk()</div><div class="n-sub">YOUR strategy<br>size · overlap</div></div>
+      <div class="arrow">→</div>
+      <div class="node crux"><div class="n-title">embed_chunks()</div><div class="n-sub">Titan v2<br>vector / chunk</div></div>
+      <div class="arrow">→</div>
+      <div class="node crux"><div class="n-title">index()</div><div class="n-sub">upsert by<br>tenant_id</div></div>
+      <div class="arrow">→</div>
+      <div class="node store"><div class="n-title">VectorStore</div><div class="n-sub">SQLite<br>tenant_id col</div></div>
+    </div>
+  </div>
+
+  <div class="lane">
+    <div class="lane-label">Query path — <code>search(query, k)</code></div>
+    <div class="flow">
+      <div class="node"><div class="n-title">User query</div><div class="n-sub">"How many PTO days?"</div></div>
+      <div class="arrow">→</div>
+      <div class="node crux"><div class="n-title">embed query</div><div class="n-sub">same Titan call<br>same dims</div></div>
+      <div class="arrow">→</div>
+      <div class="node store"><div class="n-title">VectorStore.search</div><div class="n-sub">filter tenant_id<br>then cosine top-k</div></div>
+      <div class="arrow">→</div>
+      <div class="node crux"><div class="n-title">map → Hit</div><div class="n-sub">sorted by score</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="n-title">Results</div><div class="n-sub">top-k passages</div></div>
+    </div>
+  </div>
+
+</div>
+<figcaption>
+  Red nodes are the five functions you implement. The blue store is shared. Two boundaries to call out in your own diagram: (1) the <strong>tenant_id isolation boundary</strong> sits at the store — the query filters by tenant <em>first</em>, then ranks; (2) the <strong>embedding dimension</strong> is fixed at index time and the query <em>must</em> use the same dimension or the store skips the row on a dimension mismatch.
+</figcaption>
+</figure>
+
+<div class="callout">
+  <span class="label">The non-negotiable invariant</span>
+  Queries and chunks must be embedded by the <strong>same model at the same dimension</strong>. The store's <code>search</code> silently skips any row whose vector length differs from the query's. If retrieval returns nothing, a dimension or tenant mismatch is the first thing to check.
+</div>
+
+<!-- ============================================================ -->
+<h2 id="chunk">5. Recommended strategy: chunking <span style="font-size:14px;color:var(--ink-soft)">(the crux)</span></h2>
+
+<p class="lead">
+  This is the decision you will be interviewed on. There is no default handed to you. You must state your <strong>unit</strong>, your <strong>number</strong>, your <strong>overlap</strong>, your <strong>strategy</strong>, and the <strong>cost you accepted</strong> for each.
+</p>
+
+<h3>5.1 Strategy: structure-aware (recursive), not fixed-character</h3>
+<p>
+  Three families of chunking exist, and the right pick depends on the corpus:
+</p>
+<table>
+  <thead><tr><th>Strategy</th><th>What it does</th><th>Fit for this corpus</th></tr></thead>
+  <tbody>
+    <tr><td>Fixed-size character</td><td>Cut every N characters regardless of content.</td><td><strong>Weak.</strong> Cuts mid-word and mid-heading. The docstring explicitly calls this a weak answer.</td></tr>
+    <tr><td>Recursive / structure-aware</td><td>Split on a priority list of separators — headings, then paragraphs, then sentences — and only fall back to a hard cut if a piece is still too big.</td><td><strong>Best fit.</strong> The corpus is markdown with clean <code>##</code> headings and short paragraphs. Boundaries are meaningful.</td></tr>
+    <tr><td>Semantic</td><td>Embed sentences and group by similarity.</td><td><strong>Overkill here.</strong> Extra embedding cost and complexity for a tiny, already well-structured corpus. Worth naming as a considered alternative you rejected on cost.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout good">
+  <span class="label">Recommendation</span>
+  Use <strong>recursive, structure-aware splitting</strong> that respects markdown headings and paragraph boundaries. This is the strategy popularized by LangChain's <code>RecursiveCharacterTextSplitter</code> and its markdown-header variant. You do not need the library — you need to implement the <em>idea</em>: prefer to break at the most semantically meaningful boundary available, and only hard-cut as a last resort. <span class="verify">[verify the specific separator ordering against LangChain's current docs if you cite them]</span>
+</div>
+
+<h3>5.2 Size: target ~300–500 tokens per chunk</h3>
+<p>
+  The widely-cited sweet spot for prose RAG is roughly <strong>256–512 tokens</strong> per chunk. Pick a number in that band — say a <strong>~400-token target</strong> — and defend it against <em>this</em> corpus, not a blog post.
+</p>
+<div class="two-col">
+  <div class="callout danger">
+    <span class="label">Cost of too small</span>
+    Context fragments — an answer gets split so no single chunk is self-contained. Also: more chunks → more embed calls → more dollars and more index rows.
+  </div>
+  <div class="callout danger">
+    <span class="label">Cost of too big</span>
+    Relevance gets diluted (the chunk is "about" many things), the "lost in the middle" effect hurts retrieval, and you risk Titan's input ceiling.
+  </div>
+</div>
+<p>
+  <strong>Reality check for this corpus:</strong> each sample doc is only ~150–190 words (roughly 200–260 tokens). At a 400-token target, <em>most documents will be a single chunk</em>, with the longer ones splitting at a heading into two. That is the honest, defensible answer — and it is a great interview talking point: "my chunk size exceeds my typical document, so for this corpus the structure-aware split mostly produces one chunk per doc; the size budget exists to handle larger documents the same pipeline will see in production."
+</p>
+
+<h4>Tokens vs. characters</h4>
+<p>
+  Titan's limit is expressed in <em>tokens</em>, but you have no tokenizer wired in. A safe, defensible approximation for English is <strong>~4 characters ≈ 1 token</strong>. If you reason in characters, a 400-token target is roughly <strong>1,600 characters</strong>. State that you are using the heuristic and that the true limit is a token count. <span class="verify">[Titan v2 max input is stated as 8,192 tokens in the repo — verify on the model card before quoting]</span>
+</p>
+
+<h3>5.3 Overlap: ~10–20% of chunk size</h3>
+<p>
+  Overlap means consecutive chunks share some text at their boundary, so an answer that straddles a split is not lost. The common recommendation is <strong>10–20%</strong> of the chunk size (e.g. ~50–80 tokens of overlap on a 400-token chunk).
+</p>
+<ul>
+  <li><strong>Zero overlap</strong> risks cutting an answer across a boundary so neither chunk fully contains it.</li>
+  <li><strong>Large overlap</strong> inflates the index (you store and embed the same text repeatedly) and can let near-duplicate chunks crowd the top-k.</li>
+</ul>
+<p>Pick a number — e.g. <strong>15%</strong> — and note that when chunks fall on clean heading boundaries (as they often will here), overlap matters less because the boundary is already a natural topic break.</p>
+
+<h3>5.4 Metadata: the defensible short list</h3>
+<p>Beyond the four required keys, here is a minimal set you can justify by naming the query each one serves:</p>
+<table>
+  <thead><tr><th>Key</th><th>Required?</th><th>The query / use that justifies it</th></tr></thead>
+  <tbody>
+    <tr><td><code>tenant_id</code></td><td>Yes</td><td>Every search filters by it — the isolation boundary.</td></tr>
+    <tr><td><code>doc_id</code></td><td>Yes</td><td>Group/deduplicate hits by document; re-ingest idempotency.</td></tr>
+    <tr><td><code>source</code></td><td>Yes</td><td>Cite the answer back to a file in the UI ("from pto-policy.md").</td></tr>
+    <tr><td><code>chunk_index</code></td><td>Yes</td><td>Fetch neighboring chunks for context; stable ordering.</td></tr>
+    <tr><td><code>heading</code> / <code>section</code></td><td>Optional</td><td><em>Only if</em> you display the section title with the answer or filter by it. Otherwise drop it.</td></tr>
+  </tbody>
+</table>
+
+<h3>5.5 Illustrative snippet — the <em>idea</em>, not a finished function</h3>
+<p>
+  This sketch shows the structure-aware approach and a stable chunk-id scheme. It is intentionally partial — boundary handling, overlap, and the recursive fallback are left for you to complete, because the implementation is the graded part.
+</p>
+<pre><code># ILLUSTRATIVE — shows the concept. Not a complete chunk() implementation.
+
+def split_into_passages(text, target_chars=1600, overlap_chars=240):
+    """Prefer to break on blank-line paragraph boundaries; only hard-cut
+    a paragraph that is still larger than the target on its own."""
+    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+
+    passages = []
+    current = ""
+    for paragraph in paragraphs:
+        # If adding this paragraph would overflow the target, close the
+        # current passage first, then start a new one (carrying overlap).
+        if current and len(current) + len(paragraph) > target_chars:
+            passages.append(current)
+            current = current[-overlap_chars:]  # carry a tail for context
+        current = (current + "\n\n" + paragraph).strip()
+    if current:
+        passages.append(current)
+    return passages
+
+
+def build_chunk_id(doc_id, chunk_index):
+    # Deterministic id => re-ingesting the same doc overwrites (idempotent),
+    # because the store uses INSERT OR REPLACE on the primary key.
+    return f"{doc_id}::chunk-{chunk_index}"
+</code></pre>
+<div class="callout">
+  <span class="label">What this snippet deliberately leaves to you</span>
+  (1) Splitting a single oversized paragraph that exceeds the target on its own — the true "recursive" fallback to sentences. (2) Honoring markdown headings as preferred break points. (3) Assembling the <code>Chunk</code> objects with the four required metadata keys. (4) Reading <code>tenant_id</code> from <code>source_meta</code> with a settings fallback. Tackle these and you have a defensible <code>chunk()</code>.
+</div>
+
+<!-- ============================================================ -->
+<h2 id="embed">6. Recommended strategy: embedding</h2>
+
+<h3>6.1 Use the given client; embed in document order</h3>
+<p>
+  <code>embed_chunks</code> wires to <code>BedrockClient.embed_text(texts, dims)</code>. Construct one <code>BedrockClient</code> and reuse it. The contract requires one <code>EmbeddedChunk</code> per input <em>in the same order</em>, and each vector's length must equal <code>get_settings().embed_dims</code>. Assert that length — it is cheap insurance and a contract point.
+</p>
+<pre><code># ILLUSTRATIVE — the shape, not the whole function.
+from app.bedrock import BedrockClient
+from app.config import get_settings
+
+def embed_chunks(chunks):
+    settings = get_settings()
+    client = BedrockClient(settings)
+    texts = [c.text for c in chunks]
+    vectors = client.embed_text(texts, settings.embed_dims)  # order preserved
+
+    embedded = []
+    for chunk_obj, vector in zip(chunks, vectors):
+        assert len(vector) == settings.embed_dims  # contract guard
+        embedded.append(EmbeddedChunk(chunk=chunk_obj, embedding=vector))
+    return embedded
+</code></pre>
+
+<h3>6.2 Dimension choice: 256 vs 512 vs 1024</h3>
+<p>
+  Titan Text Embeddings V2 supports three output dimensions. It uses Matryoshka representation learning, meaning the smaller dimensions are meaningful truncations of the full vector — you can trade accuracy for storage and speed.
+</p>
+<table>
+  <thead><tr><th>Dims</th><th>Tradeoff</th><th>When to pick</th></tr></thead>
+  <tbody>
+    <tr><td>1024</td><td>Highest accuracy, largest storage and slowest brute-force scan.</td><td>The repo default. Fine for a tiny corpus; safest for the quality check.</td></tr>
+    <tr><td>512</td><td>Strong accuracy at half the storage.</td><td>A defensible production default — the usual "good enough, cheaper" pick.</td></tr>
+    <tr><td>256</td><td>Lowest storage/cost, measurable accuracy drop.</td><td>Only with a latency/cost ceiling and an eval that shows the drop is acceptable.</td></tr>
+  </tbody>
+</table>
+<p>
+  The dimension is set centrally via <code>BEDROCK_EMBED_DIMS</code> and read through <code>settings.embed_dims</code> — do not hardcode it. Your defense: "I kept 1024 for the quality check on a tiny corpus where storage is irrelevant; at 50M docs I would A/B 512 and 256 against a recall@k eval and pick the smallest dimension that holds the target." <span class="verify">[confirm the exact accuracy deltas from the Titan model card if you quote them]</span>
+</p>
+
+<h3>6.3 Batching, cost, and per-chunk failure</h3>
+<ul>
+  <li><strong>Batch behavior:</strong> Titan v2 embeds one <code>inputText</code> per API call, so the given wrapper loops internally. There is no true multi-text batch on the model itself — relevant for Phase 2 throughput.</li>
+  <li><strong>Failure handling:</strong> decide what happens if a single chunk fails to embed. For Phase 1 the simplest defensible choice is to let a doc-level failure bubble up so <code>ingest()</code> records it in <code>failed_docs</code>. Note that finer-grained per-chunk retry/skip is the Phase 2 dead-letter-queue concern.</li>
+  <li><strong>Cost scaling:</strong> cost is roughly proportional to total input tokens embedded. Smaller chunks and large overlap both increase token volume. <span class="verify">[look up current Titan v2 price per 1M input tokens on the AWS Bedrock pricing page before stating a $/doc figure]</span></li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="index">7. Recommended strategy: indexing</h2>
+<p>
+  <code>index</code> persists each <code>EmbeddedChunk</code> via <code>VectorStore.upsert(...)</code>. Two decisions to make and defend:
+</p>
+<ul>
+  <li><strong>Where the store handle comes from:</strong> construct <code>VectorStore(get_settings().store_path)</code>. (In the contract tests the store is configured to <code>:memory:</code> via the environment, so reading the path from settings makes your code testable without changes.)</li>
+  <li><strong>Idempotency on re-run:</strong> the store uses <code>INSERT OR REPLACE</code> on the <code>id</code> primary key. If your chunk ids are <em>deterministic</em> (e.g. <code>doc_id::chunk-N</code>), re-ingesting the same document overwrites cleanly instead of duplicating rows. That is the behavior you want — call it out as an intentional choice.</li>
+  <li><strong>Tenant key:</strong> pull <code>tenant_id</code> from each chunk's <code>metadata["tenant_id"]</code> and pass it to <code>upsert</code> — it must match what you stored in metadata, or search-by-tenant won't find it.</li>
+</ul>
+<div class="callout warn">
+  <span class="label">Watch the store lifecycle</span>
+  The given <code>VectorStore</code> opens a SQLite connection in its constructor. <code>index</code> and <code>search</code> must operate on the <em>same</em> database. Reading <code>store_path</code> from settings in both keeps them consistent; if you accidentally point one at <code>:memory:</code> and the other at a file, search will return nothing.
+</div>
+
+<!-- ============================================================ -->
+<h2 id="ingest">8. Recommended strategy: ingest orchestration</h2>
+<p>
+  <code>ingest(path)</code> ties it together: loop the corpus with <code>iter_corpus(path)</code>, and for each <code>LoadedDoc</code> run chunk → embed → index while tallying counts into an <code>IngestReport</code>.
+</p>
+<p>
+  The graded behavior here is <strong>resilience</strong>: one bad document must <em>not</em> abort the whole corpus. Wrap each document's processing in a try/except, and on failure append its id to <code>report.failed_docs</code> and continue. For the clean sample corpus <code>failed_docs</code> should end up empty (the test asserts this), but the structure must exist.
+</p>
+<pre><code># ILLUSTRATIVE — the resilience shape. You fill in the body.
+from app.loader import iter_corpus
+
+def ingest(path):
+    report = IngestReport()
+    for loaded_doc in iter_corpus(path):
+        try:
+            chunks = chunk(loaded_doc.text,
+                           doc_id=loaded_doc.doc_id,
+                           source_meta=loaded_doc.source_meta)
+            embedded = embed_chunks(chunks)
+            index(embedded)
+            report.docs += 1
+            report.chunks += len(chunks)
+            report.embedded += len(embedded)
+        except Exception:
+            report.failed_docs.append(loaded_doc.doc_id)  # capture, don't crash
+    return report
+</code></pre>
+<div class="callout">
+  <span class="label">Keep <code>chunks == embedded</code></span>
+  The test asserts every chunk that was counted also got embedded and indexed. As long as you only increment the counters after <code>index()</code> succeeds for a document, the invariant holds naturally.
+</div>
+
+<!-- ============================================================ -->
+<h2 id="search">9. Recommended strategy: search</h2>
+<p>
+  <code>search(query, k)</code> proves the whole pipeline is wired. The rules:
+</p>
+<ul>
+  <li><strong>Embed the query the same way</strong> you embedded chunks — same client, same dimension. A single embedded vector goes in.</li>
+  <li><strong>Scope to the tenant.</strong> Use the same tenant you indexed under — <code>get_settings().default_tenant</code> for Phase 1, unless you thread a tenant argument through. The store filters by tenant before ranking.</li>
+  <li><strong>Map <code>StoredHit</code> → <code>Hit</code>.</strong> The store returns its own <code>StoredHit</code> type; convert each into the app's <code>Hit</code>, carrying the metadata through so the result is citable. Results come back already sorted by score descending; preserve that.</li>
+</ul>
+<div class="callout good">
+  <span class="label">Known-answer expectation</span>
+  Offline (fake) embeddings are deterministic but <em>not semantically meaningful</em>, so the test only checks that <code>pto-policy</code> is <em>retrievable</em> (present in a large-k result), not that it ranks first. With <strong>real Bedrock creds</strong>, the query "How many PTO days?" should rank <code>pto-policy</code> at or near the top of <code>search(..., k=5)</code> — run that check before you open your PR. It is the real quality signal the offline tests cannot give you.
+</div>
+
+<!-- ============================================================ -->
+<h2 id="scoping">10. Filling SCOPING.md &amp; the chunking ADR</h2>
+<p>
+  The order is mandatory: <strong>scope first, then design, then build.</strong> The grader treats an unfilled <code>SCOPING.md</code> as an automatic fail. Use concrete numbers and assumptions, not "TBD". Suggested answers grounded in what the repo tells you:
+</p>
+<table>
+  <thead><tr><th>SCOPING section</th><th>A defensible answer for this exercise</th></tr></thead>
+  <tbody>
+    <tr><td>Data</td><td>txt/md/pdf; heading-structured policy/FAQ prose; sample docs ~150–190 words; English. Structure (clean headings, short paragraphs) biases toward structure-aware chunking.</td></tr>
+    <tr><td>Volume / throughput</td><td>Phase 1: a handful of docs, batch ingest on demand, no latency SLA. State the Phase 2 jump (10k → 50M docs, 200 tenants) as the known future.</td></tr>
+    <tr><td>Security / tenancy</td><td>Pool pattern (shared index + <code>tenant_id</code> filter) for Phase 1; name the noisy-neighbor risk at 200 tenants as the Phase 2 trigger. Bedrock creds live in <code>.env</code> / the AWS credential chain, never in code.</td></tr>
+    <tr><td>Quality bar</td><td>recall@5 on a small labeled query→doc set; Phase 1 "good enough" = known-answer query retrieves <code>pto-policy</code> in top-k with real Titan.</td></tr>
+    <tr><td>Constraints / cost</td><td>Local execution; only cloud dependency is Bedrock; chunks under Titan's input limit; dimension choice (1024 now, would A/B 512/256 at scale).</td></tr>
+  </tbody>
+</table>
+<p>
+  Your <strong>new chunking ADR</strong> (in <code>docs/adrs/</code>, following the template and the worked store-choice example) must show the same shape that example does: a specific decision with numbers, <strong>genuinely-considered alternatives each with a concrete rejection reason</strong>, and an honest "what we gave up." For chunking that means: fixed-size and semantic as the rejected alternatives, your size/overlap numbers, and the accepted cost (e.g. "most sample docs become one chunk; overlap adds ~15% index volume").
+</p>
+
+<!-- ============================================================ -->
+<h2 id="phase2">11. Phase 2 awareness (don't build it, but name it)</h2>
+<p>
+  Phase 1 doesn't require this, but the interview will probe "what breaks at 50M docs?" Have crisp answers:
+</p>
+<table>
+  <thead><tr><th>What breaks</th><th>Why</th><th>The re-architecture</th></tr></thead>
+  <tbody>
+    <tr><td>Brute-force cosine over SQLite</td><td>O(n) scan per query is hopeless at millions of vectors.</td><td>An approximate-nearest-neighbor (ANN) store with an HNSW or IVF index — OpenSearch Serverless, Aurora pgvector, or Qdrant.</td></tr>
+    <tr><td>Synchronous per-doc embedding</td><td>One API call per chunk, in-line, is too slow and too expensive at scale.</td><td>Async pipeline: drop docs in S3 → SQS queue → a worker pool embeds in parallel → a dead-letter queue captures failed docs (the production version of <code>failed_docs</code>).</td></tr>
+    <tr><td>Pool pattern at 200 tenants</td><td>Noisy-neighbor: one large tenant degrades everyone's queries; blast radius on a bug is all tenants.</td><td>Choose pool vs. silo (index-per-tenant) vs. bridge, and defend the tradeoff. Silo isolates but multiplies cost/ops; pool is cheap but shares risk.</td></tr>
+  </tbody>
+</table>
+<p>
+  For <strong>eval &amp; observability</strong> (also Phase 2): ingestion golden signals (chunks/sec, embed cost/doc, p95 ingest latency, failed-doc rate); a recall@k retrieval eval on a labeled query→doc set extended from the known-answer pair; and an append-only audit trail recording what was ingested when, by which tenant, at which chunk-strategy version.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="order">12. Suggested build order</h2>
+<ol>
+  <li><strong>Fill <code>SCOPING.md</code></strong> completely — this is the gate, and it clarifies your own numbers before you code.</li>
+  <li><strong>Write the chunking ADR</strong> — deciding on paper first means your <code>chunk()</code> just implements an argument you've already won.</li>
+  <li><strong>Implement bottom-up:</strong> <code>chunk</code> → <code>embed_chunks</code> → <code>index</code> → <code>ingest</code> → <code>search</code>. Run <code>make test</code> after each; the contract tests light up in roughly that order.</li>
+  <li><strong>Iterate offline</strong> (<code>BEDROCK_OFFLINE=1</code>) until all tests are green — no creds, no cost.</li>
+  <li><strong>Switch to real Bedrock</strong> and confirm the known-answer query ranks <code>pto-policy</code> near the top — the quality signal offline can't provide.</li>
+  <li><strong>Edit both architecture diagram views</strong>, write the teach-back and defend-your-design notes, and run <code>make validate-submission</code> until it exits 0.</li>
+</ol>
+
+<div class="callout good">
+  <span class="label">The bar, restated</span>
+  A working happy path with no defensible reasoning is a fail. Everything above is designed so that when someone asks "why this chunk size, why this store, what breaks at 50M docs," you have a specific, costed answer — not a vibe.
+</div>
+
+<hr class="soft">
+<p class="footnote">
+  Report scope: explanation and recommendation only. No repository files were modified, and no complete implementation of the five crux functions is provided — the snippets are illustrative fragments meant to convey concepts. Items tagged <span class="verify">[verify]</span> (current Bedrock pricing, exact Titan token ceiling and per-dimension accuracy deltas) should be confirmed against official AWS documentation before you quote hard numbers in your ADR or interview.
+</p>
+
+</div>
+</body>
+</html>
