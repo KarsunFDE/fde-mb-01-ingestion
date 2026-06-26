@@ -1,61 +1,85 @@
 # Architecture — mb-01 Ingestion Pipeline
 
-Two views are required from you. The skeleton below shows the fences and headers only.
-Replace the marked blocks with your real design. **Both views must be edited to pass
-`validate.sh --submission`.**
-
-<!-- CANDIDATE: replace this skeleton -->
+Two views: (1) the local/logical flow as built in Phase 1, and (2) the as-if-production AWS
+deployment for the Phase-2 scale target (50M docs / 200 tenants).
 
 ---
 
 ## View 1 — Local / logical component flow (Phase 1)
 
-How a document moves through the system as you actually built it on the laptop. Show:
-parse → chunk → embed (Bedrock Titan v2) → index (store) → search. Annotate where the
-`tenant_id` isolation boundary sits and where the embedding dimension is fixed.
+How a document actually moves through the system on the laptop. The `tenant_id` isolation
+boundary is set at `chunk()` (written into chunk metadata) and **enforced at query time** by
+the store's tenant-filtered search. The embedding dimension is fixed by `settings.embed_dims`
+(prod **1024**, tests **256**) and is identical for chunk-embed and query-embed so vectors
+are comparable.
 
 ```mermaid
 flowchart LR
-  %% CANDIDATE: replace with your real component flow
-  subgraph Ingest
-    A[Documents<br/>txt/md/pdf] --> B[loader.parse]
-    B --> C[chunk<br/>YOUR strategy]
-    C --> D[embed_chunks<br/>Titan v2]
-    D --> E[(VectorStore<br/>tenant_id)]
+  A[Documents<br/>txt / md / pdf] --> B[loader.iter_corpus<br/>parse → text + source_meta]
+  B --> C[chunk<br/>structure-aware recursive<br/>~400 tok target, 12% overlap<br/>+ tenant_id / heading metadata]
+  C --> D[embed_chunks<br/>Bedrock Titan v2<br/>dims = settings.embed_dims]
+  D --> E[index<br/>upsert by tenant_id]
+  E --> F[(VectorStore<br/>SQLite + numpy cosine<br/>tenant_id column)]
+  subgraph Query path
+    Q[user query] --> R[embed query<br/>same model + dims]
+    R --> S[store.search<br/>filter tenant_id FIRST → cosine top-k]
+    S --> F
+    S --> H[Hit list<br/>sorted by score desc]
   end
-  subgraph Query
-    Q[user query] --> R[embed query] --> S[search top-k] --> E
-  end
+  C -. one bad doc captured in .-> X[IngestReport.failed_docs<br/>corpus does not abort]
 ```
 
-Notes (fill in):
-- Chunk size / overlap / strategy: ...
-- Where tenancy is enforced: ...
-- Embedding dimension + why: ...
+Notes:
+- **Chunk size / overlap / strategy:** structure-aware recursive — split on headings, keep
+  small sections whole, recurse oversize ones (paragraphs → sentences → hard cut) to a ~400-
+  token target with ~12% sentence-aligned overlap. Hard cap 1,500 tokens (< Titan's 8,192).
+  Defended in `docs/adrs/0002-chunking-strategy.md`.
+- **Where tenancy is enforced:** `tenant_id` is stamped onto chunk metadata at `chunk()` and
+  written by `index()`; `search()` (and the store) **filter by `tenant_id` before ranking** —
+  the pool-pattern isolation boundary.
+- **Embedding dimension + why:** `settings.embed_dims` — **1024** in prod (Titan default, best
+  recall), **256** in tests for speed. Query and chunk embeddings share the dimension; the
+  store skips any row whose stored dim ≠ query dim, so a mixed-dim corpus degrades, not crashes.
+- **Resilience:** `ingest()` try/excepts per document → a failed doc lands in
+  `IngestReport.failed_docs` instead of aborting the whole corpus.
 
 ---
 
-## View 2 — As-if-production on AWS (paper exercise, REQUIRED)
+## View 2 — As-if-production on AWS (50M docs / 200 tenants)
 
-You will NOT provision this — but you must be able to defend it. Show what each local
-component becomes on AWS, *why*, and the **cost lever** on each. At minimum address:
-object storage for raw docs (S3), an async ingestion path (queue + workers + DLQ for
-failed docs), the embedding call (Bedrock), the production vector store (e.g. OpenSearch
-Serverless / Aurora pgvector / Qdrant on EKS), and the multi-tenant isolation pattern
-(pool vs silo vs bridge — see ADR / research brief).
+Each local component mapped to its AWS counterpart, with the **cost lever** on each. The
+brute-force SQLite store and synchronous per-doc embedding from Phase 1 are exactly what break
+first at scale (see Phase-2 mutation), so this view adds an async path, a DLQ, and an ANN store.
 
 ```mermaid
 flowchart LR
-  %% CANDIDATE: replace with your as-if-prod AWS deployment
-  S3[(S3<br/>raw docs)] --> SQS[SQS<br/>ingestion queue]
-  SQS --> W[Embed workers<br/>ECS/Lambda]
-  W --> BR[Amazon Bedrock<br/>Titan v2]
-  W --> VDB[(Vector store<br/>per-tenant isolation)]
-  W -.failed.-> DLQ[(DLQ)]
-  API[Search API] --> VDB
+  UP[Doc upload] --> S3[(S3<br/>raw docs<br/>lever: lifecycle/IA tiering)]
+  S3 -->|S3 event| SQS[SQS<br/>ingestion queue<br/>lever: batch size]
+  SQS --> W[Embed/chunk workers<br/>ECS Fargate / Lambda<br/>lever: concurrency × right-size]
+  W --> BR[Amazon Bedrock<br/>Titan v2<br/>lever: dims 256/512/1024 + batching]
+  W --> VDB[(OpenSearch Serverless<br/>ANN/HNSW, per-tenant routing<br/>lever: OCU + shard strategy)]
+  W -. poison/failed docs .-> DLQ[(SQS DLQ<br/>replay + alarm)]
+  AUD[Audit log → DynamoDB / S3<br/>tenant, doc, strategy_version, ts] --- W
+  subgraph Query
+    API[Search API<br/>API Gateway + Lambda] --> EMB[embed query<br/>Bedrock]
+    EMB --> VDB
+  end
+  SEC[Secrets Manager + IAM role<br/>Bedrock creds] -.-> W
+  SEC -.-> EMB
 ```
 
-Defend (fill in):
-- Why this store at 50M docs / 200 tenants: ...
-- Isolation pattern chosen (pool/silo/bridge) and the tradeoff: ...
-- The single biggest cost lever and how you'd pull it: ...
+Defend:
+- **Why this store at 50M docs / 200 tenants:** O(n) brute-force cosine over SQLite is dead at
+  millions of vectors. **OpenSearch Serverless** gives ANN (HNSW), metadata filtering, and
+  managed scaling; per-tenant index routing addresses noisy neighbors. Aurora pgvector or
+  Qdrant-on-EKS are viable alternatives (revisited in a Phase-2 ADR) — the requirement is ANN +
+  tenant sharding, not the specific engine.
+- **Isolation pattern (pool / silo / bridge):** start **pool** (shared index + `tenant_id`
+  filter) for the long tail of small tenants; **bridge** (shared infra, dedicated index/shard)
+  for large or compliance-sensitive tenants; reserve **silo** (fully separate store) for the
+  few that contractually require it. Tradeoff: pool is cheapest but exposes noisy-neighbor and
+  blast-radius risk; silo is safest but multiplies cost and ops by tenant count.
+- **Biggest cost lever:** **embedding spend** — it scales with chunks × tokens × re-embeds.
+  Pull it by (a) right-sizing `embed_dims` (256/512 vs 1024) per quality need, (b) batching +
+  worker concurrency, and (c) **only re-embedding chunks whose `strategy_version` changed**
+  instead of full re-index. Async queue + DLQ also decouples ingest latency from embed throughput.
