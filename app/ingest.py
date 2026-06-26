@@ -5,11 +5,13 @@ product. Documents come in (txt/md/pdf, already parsed for you by app.loader), g
 embedded via Bedrock Titan v2, indexed into the vector store, and served by `search`.
 
 You own the single hardest 20%: turning raw document text into well-chunked, well-described,
-retrievable vectors. The data types below are FIXED (tests depend on them). The five
-functions raise NotImplementedError — replace each body with your implementation.
+retrievable vectors. The data types below are FIXED (tests depend on them). The five crux
+functions are implemented below.
 
-Read REQUIREMENTS.md (Phase 1 acceptance bar) and fill SCOPING.md BEFORE you write code.
-You will be graded on whether you can DEFEND your chunking choices, not just pass tests.
+Chunking strategy and every supporting decision are defended in:
+    docs/adrs/0002-chunking-strategy.md   (the crux ADR: alternatives + costs)
+    docs/REPORT.md                        (full decision report + research sources)
+    SCOPING.md                            (scope, volume, tenancy, cost)
 
 Given building blocks you should use (do not reinvent):
     from app.config import get_settings, Settings
@@ -19,8 +21,14 @@ Given building blocks you should use (do not reinvent):
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
+
+from app.bedrock import BedrockClient
+from app.config import get_settings
+from app.loader import iter_corpus
+from app.store import StoredHit, VectorStore
 
 # ----------------------------------------------------------------------------------
 # FIXED DATA TYPES — do not rename fields; the contract tests construct/inspect these.
@@ -81,8 +89,114 @@ class IngestReport:
 
 
 # ----------------------------------------------------------------------------------
+# CHUNKING CONFIG — defended in docs/adrs/0002-chunking-strategy.md and SCOPING.md.
+# Strategy: structure-aware recursive splitting (headings -> paragraphs -> sentences),
+# greedily packed to a token target, with sentence-aligned overlap. Chosen over fixed-size
+# (cuts mid-sentence/heading) and semantic (~10x slower for marginal gain on this corpus).
+# ----------------------------------------------------------------------------------
+
+# Bump this when the chunking algorithm/params change. Rides on every chunk so a stored
+# result is explainable after the fact (audit-trail key; Phase-2 observability).
+CHUNK_STRATEGY_VERSION = "recursive-structaware-v1"
+
+# Unit is tokens, estimated as chars/4 (Titan has no offline tokenizer; chars/4 is the
+# standard English heuristic). Target ~400 tokens balances retrieval precision (small,
+# focused chunks dodge "lost in the middle") against context completeness and embed cost.
+TARGET_TOKENS = 400
+CHARS_PER_TOKEN = 4
+TARGET_CHARS = TARGET_TOKENS * CHARS_PER_TOKEN  # ~1600 chars
+
+# Hard ceiling per chunk. Far below Titan's 8192-token input limit, with margin for the
+# chars/4 estimate being wrong on dense text.
+MAX_TOKENS = 1500
+MAX_CHARS = MAX_TOKENS * CHARS_PER_TOKEN
+
+# ~12% sentence-aligned overlap: enough to keep an answer that straddles a boundary
+# retrievable, small enough that index bloat / double-counting stays negligible.
+OVERLAP_CHARS = int(TARGET_CHARS * 0.12)
+
+_HEADING_RE = re.compile(r"^#{1,6}\s+\S", re.MULTILINE)
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _est_tokens(text: str) -> int:
+    return max(1, len(text) // CHARS_PER_TOKEN)
+
+
+def _split_into_sections(text: str) -> list[str]:
+    """Split on markdown headings, keeping each heading attached to its body.
+
+    A 'section' is a heading line plus everything up to the next heading. Text before the
+    first heading (or heading-less docs like the .txt corpus) becomes its own section.
+    Headings are the highest-priority separator: they mark topic boundaries, so a chunk
+    that respects them is semantically self-contained.
+    """
+    starts = [m.start() for m in _HEADING_RE.finditer(text)]
+    if not starts:
+        return [text]
+    sections: list[str] = []
+    if starts[0] > 0:
+        sections.append(text[: starts[0]])
+    for i, s in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(text)
+        sections.append(text[s:end])
+    return sections
+
+
+def _split_oversize(block: str) -> list[str]:
+    """Break a too-big block down the separator hierarchy: paragraphs -> sentences -> hard.
+
+    Greedily packs the finer units back up to TARGET_CHARS so we don't over-fragment, and
+    only ever falls to a hard character cut if a single sentence exceeds MAX_CHARS.
+    """
+    units = [p for p in re.split(r"\n\s*\n", block) if p.strip()]
+    if len(units) <= 1:
+        units = [s for s in _SENTENCE_RE.split(block) if s.strip()]
+
+    pieces: list[str] = []
+    buf = ""
+    for unit in units:
+        if len(unit) > MAX_CHARS:
+            if buf:
+                pieces.append(buf)
+                buf = ""
+            for j in range(0, len(unit), MAX_CHARS):
+                pieces.append(unit[j : j + MAX_CHARS])
+            continue
+        candidate = f"{buf}\n\n{unit}" if buf else unit
+        if len(candidate) <= TARGET_CHARS or not buf:
+            buf = candidate
+        else:
+            pieces.append(buf)
+            buf = unit
+    if buf:
+        pieces.append(buf)
+    return pieces
+
+
+def _with_overlap(pieces: list[str]) -> list[str]:
+    """Prepend a sentence-aligned tail of the previous piece to each subsequent piece."""
+    if len(pieces) <= 1 or OVERLAP_CHARS <= 0:
+        return pieces
+    out = [pieces[0]]
+    for prev, cur in zip(pieces, pieces[1:]):
+        tail = prev[-OVERLAP_CHARS:]
+        # snap the overlap to a sentence boundary so we don't start mid-word
+        sents = _SENTENCE_RE.split(tail)
+        if len(sents) > 1:
+            tail = " ".join(sents[1:])
+        out.append(f"{tail}\n\n{cur}".strip() if tail.strip() else cur)
+    return out
+
+
+# ----------------------------------------------------------------------------------
 # CRUX FUNCTIONS — implement all five. Leave the types above untouched.
 # ----------------------------------------------------------------------------------
+
+
+def _heading_of(section: str) -> str | None:
+    first = section.lstrip().splitlines()[0] if section.strip() else ""
+    return first.lstrip("#").strip() if first.startswith("#") else None
 
 
 def chunk(text: str, *, doc_id: str, source_meta: dict) -> list[Chunk]:
@@ -126,10 +240,51 @@ def chunk(text: str, *, doc_id: str, source_meta: dict) -> list[Chunk]:
     Returns:
         list[Chunk] in document order.
     """
-    raise NotImplementedError(
-        "Implement chunk(): choose & DEFEND size, overlap, strategy, and metadata. "
-        "See the docstring contract and REQUIREMENTS.md Phase 1."
-    )
+    if not text or not text.strip():
+        return []
+
+    settings = get_settings()
+    tenant_id = source_meta.get("tenant_id") or settings.default_tenant
+    source = source_meta.get("source") or source_meta.get("filename") or doc_id
+
+    # 1) structure-aware split on headings; 2) keep small sections whole, recurse oversize
+    #    ones down paragraph/sentence separators; 3) add sentence-aligned overlap.
+    raw_pieces: list[tuple[str | None, str]] = []
+    for section in _split_into_sections(text):
+        if not section.strip():
+            continue
+        heading = _heading_of(section)
+        if _est_tokens(section) <= TARGET_TOKENS:
+            raw_pieces.append((heading, section.strip()))
+        else:
+            for piece in _with_overlap(_split_oversize(section)):
+                raw_pieces.append((heading, piece.strip()))
+
+    chunks: list[Chunk] = []
+    for idx, (heading, piece) in enumerate(p for p in raw_pieces if p[1]):
+        metadata: dict[str, Any] = {
+            # REQUIRED keys (contract). tenant_id = pool-pattern isolation; source =
+            # citation provenance; doc_id/chunk_index = locate-within-document.
+            "tenant_id": tenant_id,
+            "doc_id": doc_id,
+            "source": source,
+            "chunk_index": idx,
+            # JUSTIFIED extras — each serves a named retrieval/ops query:
+            # heading -> citation breadcrumb + section-scoped filtering in the UI.
+            "heading": heading,
+            # strategy_version -> audit trail: "which strategy produced this result?"
+            "strategy_version": CHUNK_STRATEGY_VERSION,
+        }
+        chunks.append(
+            Chunk(
+                id=f"{tenant_id}::{doc_id}::{idx}",
+                text=piece,
+                doc_id=doc_id,
+                chunk_index=idx,
+                metadata=metadata,
+            )
+        )
+    return chunks
 
 
 def embed_chunks(chunks: list[Chunk]) -> list[EmbeddedChunk]:
@@ -146,10 +301,26 @@ def embed_chunks(chunks: list[Chunk]) -> list[EmbeddedChunk]:
     Think about: batching vs per-call cost (Titan embeds one inputText per call), what
     you do if a single chunk fails to embed, and how embed cost/doc scales (Phase 2).
     """
-    raise NotImplementedError(
-        "Implement embed_chunks() using BedrockClient.embed_text; preserve order; "
-        "assert vector length == settings.embed_dims."
-    )
+    if not chunks:
+        return []
+    settings = get_settings()
+    client = BedrockClient(settings)
+    # Titan embeds one inputText per call; embed_text loops internally. We hand it the whole
+    # batch in document order so the returned vectors line up 1:1 with `chunks`.
+    vectors = client.embed_text([c.text for c in chunks], dims=settings.embed_dims)
+    if len(vectors) != len(chunks):
+        raise RuntimeError(
+            f"embed mismatch: {len(vectors)} vectors for {len(chunks)} chunks"
+        )
+    embedded: list[EmbeddedChunk] = []
+    for c, vec in zip(chunks, vectors):
+        if len(vec) != settings.embed_dims:
+            raise RuntimeError(
+                f"embedding dim {len(vec)} != configured {settings.embed_dims} "
+                f"(chunk {c.id})"
+            )
+        embedded.append(EmbeddedChunk(chunk=c, embedding=vec))
+    return embedded
 
 
 def index(embedded: list[EmbeddedChunk]) -> None:
@@ -164,9 +335,23 @@ def index(embedded: list[EmbeddedChunk]) -> None:
       - after this returns, store.count(tenant_id) reflects the newly indexed chunks
       - the tenant_id written matches the chunk's metadata["tenant_id"]
     """
-    raise NotImplementedError(
-        "Implement index(): upsert each EmbeddedChunk into VectorStore with its tenant_id."
-    )
+    if not embedded:
+        return
+    store = VectorStore(get_settings().store_path)
+    try:
+        for ec in embedded:
+            meta = ec.chunk.metadata
+            store.upsert(
+                id=ec.chunk.id,  # deterministic id -> re-ingest is idempotent (REPLACE)
+                tenant_id=meta["tenant_id"],
+                doc_id=ec.chunk.doc_id,
+                chunk_index=ec.chunk.chunk_index,
+                text=ec.chunk.text,
+                metadata=meta,
+                embedding=ec.embedding,
+            )
+    finally:
+        store.close()
 
 
 def ingest(path: str) -> IngestReport:
@@ -182,10 +367,21 @@ def ingest(path: str) -> IngestReport:
       - report.chunks == report.embedded (everything chunked got embedded & indexed)
       - failed documents are captured, not crashed on
     """
-    raise NotImplementedError(
-        "Implement ingest(): iterate corpus, chunk+embed+index each doc, build IngestReport, "
-        "capture failures instead of crashing."
-    )
+    report = IngestReport()
+    for doc in iter_corpus(path):
+        try:
+            chunks = chunk(doc.text, doc_id=doc.doc_id, source_meta=doc.source_meta)
+            if not chunks:
+                continue  # empty/whitespace doc: nothing to index, not a failure
+            embedded = embed_chunks(chunks)
+            index(embedded)
+            report.docs += 1
+            report.chunks += len(chunks)
+            report.embedded += len(embedded)
+        except Exception:
+            # Resilience bar: one bad doc must not abort the corpus. Record + move on.
+            report.failed_docs.append(doc.doc_id)
+    return report
 
 
 def search(query: str, k: int = 5) -> list[Hit]:
@@ -201,6 +397,27 @@ def search(query: str, k: int = 5) -> list[Hit]:
       - for the sample corpus, the known-answer query returns the expected document in
         the top-k (see tests/test_contract.py)
     """
-    raise NotImplementedError(
-        "Implement search(): embed the query, VectorStore.search within tenant, map to Hit."
-    )
+    settings = get_settings()
+    client = BedrockClient(settings)
+    # Query embedded the SAME way as chunks (same model, same dims) so vectors are comparable.
+    query_vec = client.embed_text([query], dims=settings.embed_dims)[0]
+
+    store = VectorStore(settings.store_path)
+    try:
+        # Tenant scope = the tenant we indexed under. Pool-pattern isolation boundary.
+        stored: list[StoredHit] = store.search(
+            query_vec, k, tenant_id=settings.default_tenant
+        )
+    finally:
+        store.close()
+
+    return [
+        Hit(
+            doc_id=sh.doc_id,
+            chunk_index=sh.chunk_index,
+            text=sh.text,
+            score=sh.score,
+            metadata=sh.metadata,
+        )
+        for sh in stored  # already sorted desc + limited to k by the store
+    ]
